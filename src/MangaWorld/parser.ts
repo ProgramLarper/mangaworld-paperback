@@ -10,89 +10,150 @@ import {
 } from '@paperback/types'
 
 export class Parser {
+
     parseMangaDetails($: any, mangaId: string): SourceManga {
-        const title = $('.name.bigger').text().trim() ?? ''
-        const image = $('.thumb.mb-3.text-center img').attr('src') ?? ''
-        const desc = $('#noidungm').text().trim() ?? ''
-        let hentai = false
-        let author = ''
-        let artist = ''
-        const id_arr: Array<string> = []
-        const label_arr: Array<string> = []
-        let i = 0
-        for (const obj of $('.meta-data.row.px-1 .col-12').toArray()) {
-            switch (i) {
-                case 1:
-                    $(obj)
-                        .find('a')
-                        .each((_, e) => {
-                            label_arr.push($(e).text()) &
-                                id_arr.push($(e).attr('href')?.replace('https://www.mangaworld.in/archive?genre=', '') ?? '')
-                        })
-                    break
-                case 2:
-                    author = $(obj).text().trim().replace('Autore: ', '')
-                    break
-                case 3:
-                    artist = $(obj).text().trim().replace('Artista: ', '')
-                    break
+
+        const title = $('h1.manga-title').text().trim()
+        const image = $('.manga-cover img').attr('src') ?? ''
+        let desc = $('.manga-plot').text().trim()
+
+        const alternatives = $('.manga-alt')
+            .text()
+            .replace(/^Titoli alternativi:\s*/i, '')
+            .split(',')
+            .map((x: string) => x.trim())
+            .filter(Boolean)
+
+        const facts: Record<string, string> = {}
+
+        for (const item of $('.manga-facts > div').toArray()) {
+            const key = $('dt', item).text().trim().replace(/:$/, '')
+            facts[key] = $('dd', item).text().trim()
+        }
+
+        const author = facts['Autore'] ?? ''
+        const artist = facts['Artista'] ?? ''
+
+        const statusMap: Record<string, string> = {
+            'In corso': 'Ongoing',
+            'Finito': 'Completed',
+            'Droppato': 'Cancelled',
+            'In pausa': 'Hiatus'
+        }
+
+        const status = statusMap[facts['Stato']] ?? 'Unknown'
+
+        const rating = Number(
+            $('.rating-score strong').text().trim().replace(',', '.')
+        ) || 0
+
+
+        if (rating > 0) {
+            desc = `⭐ Valutazione: ${rating.toFixed(2)}/10\n\n${desc}`
+        }
+
+        const tags: Tag[] = []
+
+        for (const item of $('.hero-chips a').toArray()) {
+            const href = $(item).attr('href') ?? ''
+            const id = href.match(/[?&]genre=([^&#]+)/)?.[1] ?? ''
+            const label = $(item).text().trim()
+
+            if (id && label) {
+                tags.push(App.createTag({
+                    id: decodeURIComponent(id),
+                    label
+                }))
             }
-            i++
         }
 
-        const status = 'Ongoing'
-        const arrayTags: Tag[] = []
+        const hentai = tags.some(x =>
+            ['hentai', 'adulti', 'smut', 'maturo'].includes(x.id)
+        )
 
-        for (const j in label_arr) {
-            const id = id_arr[j] ?? ''
-            const label = label_arr[j] ?? ''
-            if (['ADULTI', 'SMUT', 'MATURO', 'HENTAI'].includes(id.toUpperCase())) hentai = true
-            if (!id || !label) continue
-            arrayTags.push({ id: id, label: label })
-        }
-
-        const tagSections: TagSection[] = [App.createTagSection({ id: '0', label: 'genres', tags: arrayTags.map((x) => App.createTag(x)) })]
         return App.createSourceManga({
             id: mangaId,
             mangaInfo: App.createMangaInfo({
-                titles: [title],
+                titles: [...new Set([title, ...alternatives].filter(Boolean))],
                 image,
-                status,
-                artist,
-                rating: 0,
-                author,
-                tags: tagSections,
                 desc,
+                author,
+                artist,
+                status,
+                rating,
                 hentai,
-            }),
+                tags: [
+                    App.createTagSection({
+                        id: '0',
+                        label: 'Generi',
+                        tags
+                    })
+                ]
+            })
         })
     }
 
-    parseChapters($: any, mangaId: string, source: any): Chapter[] {
-        const chapters: Chapter[] = []
-        const arrChapters = $('.chapter').toArray().reverse()
-        for (const item of arrChapters) {
-            const id = $('a', item).attr('href')?.replace(`${source.baseUrl}/manga/${mangaId}/read/`, '') ?? ''
 
-            const name = $('a', item).attr('title') ?? ''
-            const chapNum = Number($('.d-inline-block', item).text().split(' ')[1]) ?? -1
+        parseChapters($: any, mangaId: string, source: any): Chapter[] {
+        const chapters: Chapter[] = []
+
+        for (const item of $('.ch-row').toArray().reverse()) {
+            const id = $(item).attr('data-chapter') ?? ''
+            const name = $('.ch-name', item).text().trim()
+            const match = name.match(/\d+(?:[.,]\d+)?/)
+            const chapNum = match
+                ? Number(match[0].replace(',', '.'))
+                : 0
+
+
+            const dateText = $('.ch-date', item).text().trim()
+
+            const months = [
+                'gennaio', 'febbraio', 'marzo',
+                'aprile', 'maggio', 'giugno',
+                'luglio', 'agosto', 'settembre',
+                'ottobre', 'novembre', 'dicembre'
+            ]
+
+            const dateMatch = dateText.match(
+                /(\d{1,2})\s+([a-z]+)\s+(\d{4})/i
+            )
+
+            let time = new Date(0)
+
+            if (dateMatch) {
+                const month = months.indexOf(
+                    dateMatch[2].toLowerCase()
+                )
+
+                if (month >= 0) {
+                    time = new Date(
+                        Number(dateMatch[3]),
+                        month,
+                        Number(dateMatch[1])
+                    )
+                }
+            }
+
+            if (!id) continue
 
             chapters.push(
                 App.createChapter({
                     id,
                     name,
                     chapNum,
-                    time: new Date(Date.now()),
+                    time,
                     langCode: 'it',
                 })
             )
         }
+
         return chapters
     }
 
     parseChapterDetails($: any, mangaId: string, id: string): ChapterDetails {
         const pages: string[] = []
-        for (const item of $('.col-12.text-center.position-relative img').toArray()) {
+        for (const item of $('img.reader-page').toArray()) {
             const imageUrl = $(item).attr('src')
             if (!imageUrl) continue
             pages.push(imageUrl.trim())
@@ -104,30 +165,58 @@ export class Parser {
         })
     }
 
+
+
     parseTags($: any, baseUrl: any): TagSection[] {
-        const genres: Tag[] = []
-        let first_label = ''
-        let i = 0
-        for (const item of $('.dropdown-menu.dropdown-multicol .dropdown-item').toArray()) {
-            const id = $(item).attr('href')?.replace(`${baseUrl}/archive?genre=`, '') ?? ''
 
-            const label = $(item).text().trim()
-            if (i == 0) first_label = label
-            if (label == first_label && i > 0) break
+        const groups = [
+            { key: 'genre', label: 'Generi' },
+            { key: 'type', label: 'Tipologia' },
+            { key: 'status', label: 'Stato' },
+            { key: 'year', label: 'Anno di pubblicazione' },
+            { key: 'sort', label: 'Ordinamento' }
+        ]
 
-            genres.push(App.createTag({ label: label, id: id }))
-            i++
+        const sections: TagSection[] = []
+
+        for (const group of groups) {
+
+            const tags: Tag[] = []
+            const seen = new Set<string>()
+
+            for (const item of $(`input[name="${group.key}"]`).toArray()) {
+
+                const value = $(item).attr('value') ?? ''
+                const label = $(item).parent()
+                    .find('.check-label').text().trim()
+
+                if (!value || !label || seen.has(value)) continue
+
+                seen.add(value)
+
+                tags.push(App.createTag({
+                    id: `${group.key}:${value}`,
+                    label
+                }))
+            }
+
+            sections.push(App.createTagSection({
+                id: group.key,
+                label: group.label,
+                tags
+            }))
         }
-        return [App.createTagSection({ id: '0', label: 'Generi', tags: genres })]
+
+        return sections
     }
 
     parseSearchResults($: any): PartialSourceManga[] {
         const results: PartialSourceManga[] = []
-        for (const item of $('.comics-grid .entry').toArray()) {
+        for (const item of $('.card.archive-card').toArray()) {
             const id = (($('a', item).attr('href') ?? '').match(/[0-9]+\/[a-zA-Z0-9\-]+/i) ?? ['null'])[0] ?? ''
 
-            const title = $('a', item).attr('title') ?? ''
-            const image = $('a img', item).attr('src') ?? ''
+            const title = $('.card-title a', item).attr('title') ?? ''
+            const image = $('.card-cover img', item).attr('src') ?? ''
             
             results.push(
                 App.createPartialSourceManga({
@@ -141,106 +230,120 @@ export class Parser {
         return results
     }
 
+
     parseHomeSections($: any, sectionCallback: (section: HomeSection) => void): void {
-        const section1 = App.createHomeSection({
-            id: '1',
-            title: 'Ultimi capitoli aggiunti',
-            containsMoreItems: true,
-            type: HomeSectionType.singleRowNormal,
-        })
-        const section2 = App.createHomeSection({
-            id: '2',
-            title: 'Manga del mese',
-            containsMoreItems: false,
-            type: HomeSectionType.singleRowNormal,
-        })
-        const section3 = App.createHomeSection({
-            id: '3',
-            title: 'Capitoli di tendenza',
-            containsMoreItems: false,
-            type: HomeSectionType.singleRowNormal,
-        })
 
-        const latestManga: PartialSourceManga[] = []
-        const hotTitles: PartialSourceManga[] = []
-        const trending: PartialSourceManga[] = []
+        const sections = [
+            {
+                id: '1',
+                title: 'Ultimi capitoli aggiornati',
+                selector: '#latest-grid .card',
+                link: '.card-title a',
+                cover: '.card-cover img',
+                subtitle: '.ch-list .ch'
+            },
+            {
+                id: '2',
+                title: 'Manga più popolari',
+                selector: '.top-item',
+                link: '',
+                cover: '.top-cover img',
+                subtitle: '.top-meta'
+            },
+            {
+                id: '3',
+                title: 'Manga di tendenza',
+                selector: '.slide',
+                link: '.slide-title a',
+                cover: '.slide-cover img',
+                subtitle: '.slide-chapter'
+            },
+            {
+                id: '4',
+                title: 'Ultimi manga aggiunti',
+                selector: '.added-item',
+                link: '.added-name',
+                cover: '.added-cover img',
+                subtitle: '.added-meta'
+            }
+        ]
 
-        const arrLatest = $('.col-sm-12.col-md-8.col-xl-9 .comics-grid .entry').toArray()
-        const arrHotTitle = $('.col-12 .top-wrapper .entry').toArray()
-        const arrTrending = $('.entry.vertical').toArray()
+        for (const config of sections) {
+            const items: PartialSourceManga[] = []
+            const seen = new Set<string>()
 
-        for (const obj of arrLatest) {
-            const id = (($('a', obj).attr('href') ?? '').match(/[0-9]+\/[a-zA-Z0-9\-]+/i) ?? ['null'])[0] ?? ''
-            const title = $('a', obj).attr('title') ?? ''
-            const image = $('a img', obj).attr('src') ?? ''
-            const sub = $('.d-flex.flex-wrap.flex-row a', obj).first().attr('title') ?? ''
-            latestManga.push(
-                App.createPartialSourceManga({
-                    image,
-                    title: title,
+            for (const item of $(config.selector).toArray()) {
+
+                const link = config.link
+                    ? $(config.link, item).first()
+                    : $(item)
+
+                const href = link.attr('href') ?? ''
+                const id = href.match(/\/manga\/(\d+\/[^/?#]+)/)?.[1] ?? ''
+
+                const image = $(config.cover, item).attr('src') ?? ''
+
+                const title = config.id === '2'
+                    ? $('.top-name', item).text().trim()
+                    : link.text().trim()
+
+                const sub = $(config.subtitle, item).first()
+
+                const subtitle = sub.attr('title')
+                    ?? sub.text().trim()
+
+                if (!id || !title || !image || seen.has(id)) continue
+
+                seen.add(id)
+
+                items.push(App.createPartialSourceManga({
                     mangaId: id,
-                    subtitle: sub,
-                })
-            )
-        }
-        section1.items = latestManga
-        sectionCallback(section1)
-
-        let i = 0
-        for (const obj of arrHotTitle) {
-            const id = (($('a', obj).attr('href') ?? '').match(/[0-9]+\/[a-zA-Z0-9\-]+/i) ?? ['null'])[0] ?? ''
-            const image = $('.img-fluid', obj).attr('src') ?? ''
-            const title = $('.name', obj).text().trim()
-            if (i == 10) break
-            i++
-            hotTitles.push(
-                App.createPartialSourceManga({
+                    title,
                     image,
-                    title: title,
-                    mangaId: id,
-                    subtitle: undefined,
-                })
-            )
-        }
+                    subtitle
+                }))
+            }
 
-        section2.items = hotTitles
-        sectionCallback(section2)
-        for (const obj of arrTrending) {
-            const id = (($('a', obj).attr('href') ?? '').match(/[0-9]+\/[a-zA-Z0-9\-]+/i) ?? ['null'])[0] ?? ''
-            const image = $('a img', obj).attr('src') ?? ''
-            const title = $('.manga-title', obj).text().trim()
-            trending.push(
-                App.createPartialSourceManga({
-                    image,
-                    title: title,
-                    mangaId: id,
-                    subtitle: undefined,
-                })
-            )
+            const section = App.createHomeSection({
+                id: config.id,
+                title: config.title,
+                containsMoreItems: config.id === '1',
+                type: HomeSectionType.singleRowNormal
+            })
+
+            section.items = items
+            sectionCallback(section)
         }
-        section3.items = trending
-        sectionCallback(section3)
     }
 
+
     parseViewMore($: any): PartialSourceManga[] {
-        const more: PartialSourceManga[] = []
-        const arrLatest = $('.col-sm-12.col-md-8.col-xl-9 .comics-grid .entry').toArray()
-        for (const obj of arrLatest) {
-            const id = (($('a', obj).attr('href') ?? '').match(/[0-9]+\/[a-zA-Z0-9\-]+/i) ?? ['null'])[0] ?? ''
 
-            const title = $('a', obj).attr('title') ?? ''
-            const image = $('a img', obj).attr('src') ?? ''
-            const sub = $('.d-flex.flex-wrap.flex-row a', obj).first().attr('title') ?? ''
+        const results: PartialSourceManga[] = []
+        const seen = new Set<string>()
 
-            more.push(
-                App.createPartialSourceManga({
-                    image,
-                    title: title,
-                    mangaId: id,
-                    subtitle: sub,
-                })
-            )
+        for (const item of $('#latest-grid .card').toArray()) {
+
+            const link = $('.card-title a', item)
+            const href = link.attr('href') ?? ''
+            const id = href.match(/\/manga\/(\d+\/[^/?#]+)/)?.[1] ?? ''
+            const title = link.text().trim()
+            const image = $('.card-cover img', item).attr('src') ?? ''
+            const subtitle = $('.ch-list .ch', item)
+                .first().attr('title') ?? ''
+
+            if (!id || !title || !image || seen.has(id)) continue
+
+            seen.add(id)
+
+            results.push(App.createPartialSourceManga({
+                mangaId: id,
+                title,
+                image,
+                subtitle
+            }))
         }
-        return more
+
+        return results
     }
 }

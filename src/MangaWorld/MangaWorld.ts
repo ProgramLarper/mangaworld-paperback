@@ -20,10 +20,10 @@ import {
 import { Parser } from './parser'
 import { URLBuilder } from './helper'
 
-const MW_DOMAIN = 'https://www.mangaworld.ac'
+const MW_DOMAIN = 'https://www.mangaworld.me'
 
 export const MangaWorldInfo: SourceInfo = {
-    version: '3.0.1',
+    version: '3.2.0',
     name: 'MangaWorld',
     description: 'Extension that pulls manga from MangaWorld (0.8).',
     author: 'NmN',
@@ -85,9 +85,9 @@ export class MangaWorld implements SearchResultsProviding, MangaProviding, Chapt
         return this.parser.parseChapterDetails($, mangaId, chapterId)
     }
 
-    async getTags(): Promise<TagSection[]> {
+    async getSearchTags(): Promise<TagSection[]> {
         const request = App.createRequest({
-            url: this.baseUrl,
+            url: `${this.baseUrl}/archive`,
             method: 'GET',
         })
         const response = await this.requestManager.schedule(request, this.RETRIES)
@@ -103,7 +103,7 @@ export class MangaWorld implements SearchResultsProviding, MangaProviding, Chapt
         const $ = this.cheerio.load(data.data)
         const manga = this.parser.parseSearchResults($)
         page++
-        if (manga.length < 16) page = -1
+        if (manga.length < 20) page = -1
         return App.createPagedResults({
             results: manga,
             metadata: { page: page },
@@ -120,26 +120,39 @@ export class MangaWorld implements SearchResultsProviding, MangaProviding, Chapt
         this.parser.parseHomeSections($, sectionCallback)
     }
 
-    async getViewMoreItems(_: string, metadata: any): Promise<PagedResults> {
+
+    async getViewMoreItems(sectionId: string, metadata: any): Promise<PagedResults> {
+
         const page = metadata?.page ?? 1
+
+        if (sectionId !== '1' || page === -1) {
+            return App.createPagedResults({
+                results: [],
+                metadata: { page: -1 }
+            })
+        }
+
         const request = App.createRequest({
             url: `${this.baseUrl}/?page=${page}`,
-            method: 'GET',
+            method: 'GET'
         })
-        const response = await this.requestManager.schedule(request, this.RETRIES)
+
+        const response = await this.requestManager.schedule(
+            request, this.RETRIES
+        )
+
         const $ = this.cheerio.load(response.data)
-        const manga: PartialSourceManga[] = this.parser.parseViewMore($)
+        const results = this.parser.parseViewMore($)
+        const hasNext = $('link[rel="next"], a[rel="next"]').length > 0
+
         return App.createPagedResults({
-            results: manga,
-            metadata: { page: page + 1 },
+            results,
+            metadata: {
+                page: hasNext && results.length > 0 ? page + 1 : -1
+            }
         })
     }
 
-
-    /**
-     * Parses a time string from a Madara source into a Date object.
-     * Copied from Madara.ts made by gamefuzzy
-     */
     protected convertTime(timeAgo: string): Date {
         let time: Date
         let trimmed = Number((/\d*/.exec(timeAgo) ?? [])[0])
@@ -170,20 +183,57 @@ export class MangaWorld implements SearchResultsProviding, MangaProviding, Chapt
         })
     }
 
+
     constructSearchRequest(page: number, query: SearchRequest): any {
-        const request = App.createRequest({
-            url: new URLBuilder(this.baseUrl)
-                .addPathComponent('archive')
-                .addQueryParameter('keyword', encodeURIComponent(query?.title ?? ''))
-                .addQueryParameter(
-                    'genre',
-                    query?.includedTags?.map((x: any) => x.id)
-                )
-                .addQueryParameter('sort', 'most_read')
-                .addQueryParameter('page', page.toString())
-                .buildUrl({ addTrailingSlash: true, includeUndefinedParameters: false }),
-            method: 'GET',
+
+        const filters: Record<string, string[]> = {
+            genre: [],
+            type: [],
+            status: [],
+            year: [],
+            sort: [],
+            exclude: []
+        }
+
+        for (const tag of query.includedTags ?? []) {
+
+            const id = tag.id
+            const separator = id.indexOf(':')
+
+            if (separator < 0) {
+                filters.genre.push(id)
+                continue
+            }
+
+            const key = id.slice(0, separator)
+            const value = id.slice(separator + 1)
+
+            if (filters[key]) {
+                filters[key].push(value)
+            }
+        }
+
+        for (const tag of query.excludedTags ?? []) {
+            if (tag.id.startsWith('genre:')) {
+                filters.exclude.push(tag.id.slice(6))
+            }
+        }
+
+        const parameters: string[] = [
+            `keyword=${encodeURIComponent(query.title ?? '')}`,
+            `page=${page}`,
+            `sort=${encodeURIComponent(filters.sort[0] ?? 'most_read')}`
+        ]
+
+        for (const key of ['genre', 'type', 'status', 'year', 'exclude']) {
+            for (const value of filters[key]) {
+                parameters.push(`${key}=${encodeURIComponent(value)}`)
+            }
+        }
+
+        return App.createRequest({
+            url: `${this.baseUrl}/archive?${parameters.join('&')}`,
+            method: 'GET'
         })
-        return request
     }
 }
